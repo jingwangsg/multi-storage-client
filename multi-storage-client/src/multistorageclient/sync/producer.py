@@ -208,85 +208,100 @@ class ProducerThread(threading.Thread):
         try:
             source_iter = iter(self._create_source_iterator())
 
-            target_show_attributes = bool(
-                self.preserve_source_attributes and getattr(self.target_client, "_metadata_provider", None)
-            )
-            target_iter = iter(self.target_client.list(prefix=self.target_path, show_attributes=target_show_attributes))
-
-            source_file = next(source_iter, None)
-            target_file = next(target_iter, None)
-
-            while source_file or target_file:
-                if self.shutdown_event.is_set():
-                    logger.info("ProducerThread: Shutdown event detected, stopping file enumeration")
-                    break
-
-                # Update progress and count each pair (or single) considered for syncing
-                self.progress.update_total(self.total_work_units)
-
-                if source_file and target_file:
+            if self.force_overwrite:
+                # Skip target listing — queue all source files as ADD
+                for source_file in source_iter:
+                    if self.shutdown_event.is_set():
+                        logger.info("ProducerThread: Shutdown event detected, stopping file enumeration")
+                        break
                     source_key = source_file.key[len(self.source_path) :].lstrip("/")
-                    target_key = target_file.key[len(self.target_path) :].lstrip("/")
-
-                    # Skip hidden files and directories
                     if self._is_hidden(source_key):
-                        source_file = next(source_iter, None)
                         continue
+                    if not self.pattern_matcher or self.pattern_matcher.should_include_file(source_key):
+                        self._enqueue_operation(OperationType.ADD, source_file)
+                        self.total_work_units += 1
+                    self.progress.update_total(self.total_work_units)
+                self.progress.update_total(self.total_work_units)
+            else:
+                target_show_attributes = bool(
+                    self.preserve_source_attributes and getattr(self.target_client, "_metadata_provider", None)
+                )
+                target_iter = iter(self.target_client.list(prefix=self.target_path, show_attributes=target_show_attributes))
 
-                    if self._is_hidden(target_key):
-                        target_file = next(target_iter, None)
-                        continue
+                source_file = next(source_iter, None)
+                target_file = next(target_iter, None)
 
-                    if source_key < target_key:
+                while source_file or target_file:
+                    if self.shutdown_event.is_set():
+                        logger.info("ProducerThread: Shutdown event detected, stopping file enumeration")
+                        break
+
+                    # Update progress and count each pair (or single) considered for syncing
+                    self.progress.update_total(self.total_work_units)
+
+                    if source_file and target_file:
+                        source_key = source_file.key[len(self.source_path) :].lstrip("/")
+                        target_key = target_file.key[len(self.target_path) :].lstrip("/")
+
+                        # Skip hidden files and directories
+                        if self._is_hidden(source_key):
+                            source_file = next(source_iter, None)
+                            continue
+
+                        if self._is_hidden(target_key):
+                            target_file = next(target_iter, None)
+                            continue
+
+                        if source_key < target_key:
+                            # Check if file should be included based on patterns
+                            if not self.pattern_matcher or self.pattern_matcher.should_include_file(source_key):
+                                self._enqueue_operation(OperationType.ADD, source_file)
+                                self.total_work_units += 1
+                            source_file = next(source_iter, None)
+                        elif source_key > target_key:
+                            if self.delete_unmatched_files:
+                                self._enqueue_operation(OperationType.DELETE, target_file)
+                                self.total_work_units += 1
+                            target_file = next(target_iter, None)  # Skip unmatched target file
+                        else:
+                            # Both exist, compare metadata
+                            if not self._match_file_metadata(source_file, target_file):
+                                # Check if file should be included based on patterns
+                                if not self.pattern_matcher or self.pattern_matcher.should_include_file(source_key):
+                                    self._enqueue_operation(OperationType.ADD, source_file)
+                            else:
+                                self.progress.update_progress()
+
+                            source_file = next(source_iter, None)
+                            target_file = next(target_iter, None)
+                            self.total_work_units += 1
+                    elif source_file:
+                        source_key = source_file.key[len(self.source_path) :].lstrip("/")
+
+                        # Skip hidden files and directories
+                        if self._is_hidden(source_key):
+                            source_file = next(source_iter, None)
+                            continue
+
                         # Check if file should be included based on patterns
                         if not self.pattern_matcher or self.pattern_matcher.should_include_file(source_key):
                             self._enqueue_operation(OperationType.ADD, source_file)
                             self.total_work_units += 1
                         source_file = next(source_iter, None)
-                    elif source_key > target_key:
+                    elif target_file:
+                        target_key = target_file.key[len(self.target_path) :].lstrip("/")
+
+                        # Skip hidden files and directories
+                        if self._is_hidden(target_key):
+                            target_file = next(target_iter, None)
+                            continue
+
                         if self.delete_unmatched_files:
                             self._enqueue_operation(OperationType.DELETE, target_file)
                             self.total_work_units += 1
-                        target_file = next(target_iter, None)  # Skip unmatched target file
-                    else:
-                        # Both exist, compare metadata
-                        if not self._match_file_metadata(source_file, target_file):
-                            # Check if file should be included based on patterns
-                            if not self.pattern_matcher or self.pattern_matcher.should_include_file(source_key):
-                                self._enqueue_operation(OperationType.ADD, source_file)
-                        else:
-                            self.progress.update_progress()
-
-                        source_file = next(source_iter, None)
                         target_file = next(target_iter, None)
-                        self.total_work_units += 1
-                elif source_file:
-                    source_key = source_file.key[len(self.source_path) :].lstrip("/")
 
-                    # Skip hidden files and directories
-                    if self._is_hidden(source_key):
-                        source_file = next(source_iter, None)
-                        continue
-
-                    # Check if file should be included based on patterns
-                    if not self.pattern_matcher or self.pattern_matcher.should_include_file(source_key):
-                        self._enqueue_operation(OperationType.ADD, source_file)
-                        self.total_work_units += 1
-                    source_file = next(source_iter, None)
-                elif target_file:
-                    target_key = target_file.key[len(self.target_path) :].lstrip("/")
-
-                    # Skip hidden files and directories
-                    if self._is_hidden(target_key):
-                        target_file = next(target_iter, None)
-                        continue
-
-                    if self.delete_unmatched_files:
-                        self._enqueue_operation(OperationType.DELETE, target_file)
-                        self.total_work_units += 1
-                    target_file = next(target_iter, None)
-
-            self.progress.update_total(self.total_work_units)
+                self.progress.update_total(self.total_work_units)
         except Exception as e:
             self.error = e
         finally:
