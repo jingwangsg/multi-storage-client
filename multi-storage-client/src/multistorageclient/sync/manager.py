@@ -40,7 +40,8 @@ def is_ray_available():
     return importlib.util.find_spec("ray") is not None
 
 
-PLACEMENT_GROUP_STRATEGY = "SPREAD"
+PLACEMENT_GROUP_DEFAULT_STRATEGY = "STRICT_SPREAD"
+PLACEMENT_GROUP_FALLBACK_STRATEGY = "SPREAD"
 PLACEMENT_GROUP_TIMEOUT_SECONDS = 60  # Timeout for placement group creation
 
 HAVE_RAY = is_ray_available()
@@ -90,6 +91,7 @@ class SyncManager:
         ignore_hidden: bool = True,
         commit_metadata: bool = True,
         batch_size: int = DEFAULT_SYNC_BATCH_SIZE,
+        force_overwrite: bool = False,
     ) -> SyncResult:
         """
         Synchronize objects from source to target storage location.
@@ -194,6 +196,7 @@ class SyncManager:
             source_files,
             ignore_hidden,
             batch_size,
+            force_overwrite,
         )
         producer_thread.start()
 
@@ -233,6 +236,7 @@ class SyncManager:
                     result_queue,
                     error_queue,
                     shutdown_event,
+                    force_overwrite,
                 )
             else:
                 # Create individual processes using spawn context for fork-safety
@@ -251,6 +255,7 @@ class SyncManager:
                             result_queue,
                             error_queue,
                             shutdown_event,
+                            force_overwrite,
                         ),
                     )
                     processes.append(process)
@@ -277,54 +282,34 @@ class SyncManager:
             available_resources = ray.available_resources()
             logger.debug(f"Ray cluster resources: {cluster_resources} Available resources: {available_resources}")
 
-            # Check if we have enough resources before creating placement group
-            required_cpus = num_worker_threads * num_worker_processes
+            # Each Ray actor reserves 1 CPU (threads run inside the actor process via
+            # ThreadPoolExecutor and don't need separate CPU reservations). Ray does not
+            # enforce CPU isolation for actors.
+            required_cpus = num_worker_processes
             available_cpus = available_resources.get("CPU", 0)
 
-            # Create placement group based on available resources
-            if available_cpus > 0:
-                # We have CPU resources, create CPU-based placement group
-                if available_cpus < required_cpus:
-                    # Not enough resources for requested configuration, create fallback
-                    logger.warning(
-                        f"Insufficient Ray cluster resources for requested configuration. "
-                        f"Required: {required_cpus} CPUs, Available: {available_cpus} CPUs. "
-                        f"Creating fallback placement group to utilize all available resources."
-                    )
+            if available_cpus > 0 and available_cpus < required_cpus:
+                logger.warning(
+                    f"Insufficient Ray cluster resources. "
+                    f"Required: {required_cpus} CPUs, Available: {available_cpus} CPUs. "
+                    f"Reducing worker processes from {num_worker_processes} to {int(available_cpus)}."
+                )
+                num_worker_processes = max(1, int(available_cpus))
 
-                    # Calculate optimal worker distribution
-                    if available_cpus >= num_worker_processes:
-                        # We can create all processes but with fewer threads per process
-                        cpus_per_worker = max(1, available_cpus // num_worker_processes)
-                        actual_worker_processes = num_worker_processes
-                        actual_worker_threads = min(num_worker_threads, cpus_per_worker)
-                    else:
-                        # Not enough CPUs for all processes, reduce number of processes
-                        actual_worker_processes = max(1, available_cpus)
-                        actual_worker_threads = 1
-                        cpus_per_worker = 1
-
-                    logger.warning(
-                        f"Fallback configuration: {actual_worker_processes} processes, "
-                        f"{actual_worker_threads} threads per process, {cpus_per_worker} CPUs per worker"
-                    )
-
-                    # Create fallback placement group
-                    bundle_specs = [{"CPU": float(cpus_per_worker)}] * int(actual_worker_processes)
-                    msc_sync_placement_group = placement_group(bundle_specs, strategy=PLACEMENT_GROUP_STRATEGY)
-
-                    # Update worker configuration for fallback
-                    num_worker_processes = int(actual_worker_processes)
-                    num_worker_threads = int(actual_worker_threads)
-                else:
-                    # Sufficient resources, use requested configuration
-                    bundle_specs = [{"CPU": float(num_worker_threads)}] * num_worker_processes
-                    msc_sync_placement_group = placement_group(bundle_specs, strategy=PLACEMENT_GROUP_STRATEGY)
+            # Use STRICT_SPREAD when possible to guarantee bundles land on distinct nodes.
+            # Fall back to SPREAD (best-effort) when there are more processes than nodes.
+            num_nodes = len([r for r in ray.nodes() if r.get("Alive", False)])
+            if num_worker_processes <= num_nodes:
+                strategy = PLACEMENT_GROUP_DEFAULT_STRATEGY
             else:
-                # No CPU resources, create placement group with minimal resource constraints
-                logger.info("Creating placement group with minimal resource constraints")
-                bundle_specs = [{"CPU": 1.0}] * int(num_worker_processes)
-                msc_sync_placement_group = placement_group(bundle_specs, strategy=PLACEMENT_GROUP_STRATEGY)
+                strategy = PLACEMENT_GROUP_FALLBACK_STRATEGY
+
+            bundle_specs = [{"CPU": 1.0}] * num_worker_processes
+            msc_sync_placement_group = placement_group(bundle_specs, strategy=strategy)
+            logger.debug(
+                f"Placement group: {num_worker_processes} bundles, strategy={strategy}, "
+                f"num_nodes={num_nodes}, bundle_specs={bundle_specs}"
+            )
 
             # Wait for placement group to be ready with timeout
             start_time = time.time()
@@ -364,6 +349,7 @@ class SyncManager:
                             result_queue,
                             error_queue,
                             shutdown_event,
+                            force_overwrite,
                         )
                         for worker_index in range(int(num_worker_processes))
                     ]
