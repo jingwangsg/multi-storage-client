@@ -358,6 +358,7 @@ class CompositeStorageClient(AbstractStorageClient):
         source_files: Optional[list[str]] = None,
         ignore_hidden: bool = True,
         commit_metadata: bool = True,
+        force_overwrite: bool = False,
     ) -> SyncResult:
         raise NotImplementedError(
             "CompositeStorageClient cannot be used as sync target (write operation). "

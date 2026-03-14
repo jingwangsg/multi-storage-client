@@ -83,6 +83,7 @@ def _process_single_sync_operation(
     preserve_source_attributes: bool,
     result_queue: QueueLike,
     error_queue: QueueLike,
+    force_overwrite: bool = False,
 ) -> None:
     """Process a single sync operation (ADD or DELETE) for one file."""
     target_file_path = _build_target_file_path(source_path, target_path, file_metadata)
@@ -113,7 +114,8 @@ def _process_single_sync_operation(
 
                 if target_metadata is not None:
                     if (
-                        target_metadata.content_length == file_metadata.content_length
+                        not force_overwrite
+                        and target_metadata.content_length == file_metadata.content_length
                         and target_metadata.last_modified >= file_metadata.last_modified
                     ):
                         logger.debug(f"File {target_file_path} already exists and is up-to-date, skipping copy")
@@ -211,6 +213,7 @@ def _sync_worker_process(
     result_queue: QueueLike,
     error_queue: QueueLike,
     shutdown_event: EventLike,
+    force_overwrite: bool = False,
 ):
     """
     Worker process that handles file synchronization operations using a thread pool.
@@ -250,6 +253,7 @@ def _sync_worker_process(
             result_queue,
             error_queue,
             shutdown_event,
+            force_overwrite,
         )
     finally:
         if original_metadata_provider:
@@ -269,6 +273,7 @@ def _sync_worker_loop(
     result_queue: QueueLike,
     error_queue: QueueLike,
     shutdown_event: EventLike,
+    force_overwrite: bool = False,
 ):
     with concurrent.futures.ThreadPoolExecutor(max_workers=num_worker_threads) as executor:
         futures: list[concurrent.futures.Future] = []
@@ -308,6 +313,7 @@ def _sync_worker_loop(
                         preserve_source_attributes,
                         result_queue,
                         error_queue,
+                        force_overwrite,
                     )
                     futures.append(future)
         else:

@@ -85,6 +85,7 @@ class ProducerThread(threading.Thread):
         source_files: Optional[list[str]] = None,
         ignore_hidden: bool = True,
         batch_size: int = DEFAULT_SYNC_BATCH_SIZE,
+        force_overwrite: bool = False,
     ):
         super().__init__(daemon=True)
         if batch_size < MIN_BATCH_SIZE or batch_size > MAX_BATCH_SIZE:
@@ -104,6 +105,7 @@ class ProducerThread(threading.Thread):
         self.source_files = source_files
         self.ignore_hidden = ignore_hidden
         self.batch_size = batch_size
+        self.force_overwrite = force_overwrite
         self.error = None
         self.total_work_units = 0
         self._current_batch: list[ObjectMetadata] = []
@@ -152,6 +154,9 @@ class ProducerThread(threading.Thread):
             self._flush_batch()
 
     def _match_file_metadata(self, source_info: ObjectMetadata, target_info: ObjectMetadata) -> bool:
+        if self.force_overwrite:
+            return False
+
         # Check file size is the same and the target's last_modified is newer than the source.
         # Compare timestamps at seconds resolution to avoid spurious mismatches from sub-second differences.
         source_sec = source_info.last_modified.replace(microsecond=0)

@@ -341,6 +341,7 @@ class AbstractStorageClient(ABC):
         source_files: Optional[list[str]] = None,
         ignore_hidden: bool = True,
         commit_metadata: bool = True,
+        force_overwrite: bool = False,
     ) -> SyncResult:
         """
         Syncs files from the source storage client to "path/".

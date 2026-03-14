@@ -358,6 +358,7 @@ def sync(
     patterns: Optional[PatternList] = None,
     preserve_source_attributes: bool = False,
     ignore_hidden: bool = True,
+    force_overwrite: bool = False,
 ) -> SyncResult:
     """
     Syncs files from the source storage to the target storage.
@@ -387,6 +388,7 @@ def sync(
         patterns=patterns,
         preserve_source_attributes=preserve_source_attributes,
         ignore_hidden=ignore_hidden,
+        force_overwrite=force_overwrite,
     )
 
 

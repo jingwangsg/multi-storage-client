@@ -436,6 +436,7 @@ class StorageClient(AbstractStorageClient):
         source_files: Optional[list[str]] = None,
         ignore_hidden: bool = True,
         commit_metadata: bool = True,
+        force_overwrite: bool = False,
     ) -> SyncResult:
         """
         Syncs files from the source storage client to "path/".
@@ -480,6 +481,7 @@ class StorageClient(AbstractStorageClient):
             source_files,
             ignore_hidden,
             commit_metadata,
+            force_overwrite,
         )
 
     def sync_replicas(
